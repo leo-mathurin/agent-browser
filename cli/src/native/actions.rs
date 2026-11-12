@@ -3606,9 +3606,11 @@ async fn prepare_auto_attached_session(client: &CdpClient, session_id: &str) -> 
     client
         .send_command_no_params("Page.enable", Some(session_id))
         .await?;
-    client
-        .send_command_no_params("Runtime.enable", Some(session_id))
-        .await?;
+    if super::browser::console_capture_on_attach() {
+        client
+            .send_command_no_params("Runtime.enable", Some(session_id))
+            .await?;
+    }
     client
         .send_command_no_params("Network.enable", Some(session_id))
         .await?;
@@ -6988,7 +6990,23 @@ async fn handle_offline(cmd: &Value, state: &mut DaemonState) -> Result<Value, S
     Ok(json!({ "offline": offline }))
 }
 
+async fn enable_console_capture(state: &mut DaemonState) {
+    if super::browser::console_capture_on_attach() {
+        return;
+    }
+    if let Some(mgr) = state.browser.as_ref() {
+        super::browser::CONSOLE_CAPTURE_STARTED.store(true, std::sync::atomic::Ordering::Relaxed);
+        for session_id in mgr.session_ids() {
+            let _ = mgr
+                .client
+                .send_command_no_params("Runtime.enable", Some(&session_id))
+                .await;
+        }
+    }
+}
+
 async fn handle_console(cmd: &Value, state: &mut DaemonState) -> Result<Value, String> {
+    enable_console_capture(state).await;
     let clear = cmd.get("clear").and_then(|v| v.as_bool()).unwrap_or(false);
     if clear {
         state.event_tracker.clear_console();
@@ -6999,7 +7017,8 @@ async fn handle_console(cmd: &Value, state: &mut DaemonState) -> Result<Value, S
     }
 }
 
-async fn handle_errors(state: &DaemonState) -> Result<Value, String> {
+async fn handle_errors(state: &mut DaemonState) -> Result<Value, String> {
+    enable_console_capture(state).await;
     Ok(state.event_tracker.get_errors_json())
 }
 

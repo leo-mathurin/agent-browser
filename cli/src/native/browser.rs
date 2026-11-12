@@ -838,9 +838,11 @@ impl BrowserManager {
         self.client
             .send_command_no_params("Page.enable", Some(session_id))
             .await?;
-        self.client
-            .send_command_no_params("Runtime.enable", Some(session_id))
-            .await?;
+        if console_capture_on_attach() {
+            self.client
+                .send_command_no_params("Runtime.enable", Some(session_id))
+                .await?;
+        }
         self.client
             .send_command_no_params("Network.enable", Some(session_id))
             .await?;
@@ -989,9 +991,11 @@ impl BrowserManager {
         self.client
             .send_command_no_params("Page.enable", None)
             .await?;
-        self.client
-            .send_command_no_params("Runtime.enable", None)
-            .await?;
+        if console_capture_on_attach() {
+            self.client
+                .send_command_no_params("Runtime.enable", None)
+                .await?;
+        }
         let _ = self
             .client
             .send_command_no_params("Runtime.runIfWaitingForDebugger", None)
@@ -1004,6 +1008,10 @@ impl BrowserManager {
             .send_command_no_params("WebMCP.enable", None)
             .await;
         Ok(())
+    }
+
+    pub fn session_ids(&self) -> Vec<String> {
+        self.pages.iter().map(|p| p.session_id.clone()).collect()
     }
 
     pub fn active_session_id(&self) -> Result<&str, String> {
@@ -4597,3 +4605,14 @@ mod tests {
         );
     }
 }
+
+/// `Runtime.enable` lets pages detect CDP automation. With
+/// `AGENT_BROWSER_CONSOLE_CAPTURE=0`, pages attach without it and the
+/// `console` and `errors` commands enable it on first use.
+pub fn console_capture_on_attach() -> bool {
+    CONSOLE_CAPTURE_STARTED.load(std::sync::atomic::Ordering::Relaxed)
+        || std::env::var("AGENT_BROWSER_CONSOLE_CAPTURE").map_or(true, |v| v != "0")
+}
+
+pub static CONSOLE_CAPTURE_STARTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
