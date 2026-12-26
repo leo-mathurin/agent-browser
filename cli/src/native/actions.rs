@@ -13204,6 +13204,9 @@ async fn handle_offline(cmd: &Value, state: &mut DaemonState) -> Result<Value, S
 }
 
 pub(crate) async fn handle_console(cmd: &Value, state: &mut DaemonState) -> Result<Value, String> {
+    if let Some(mgr) = state.browser.as_ref() {
+        mgr.client.start_console_capture().await;
+    }
     let clear = cmd.get("clear").and_then(|v| v.as_bool()).unwrap_or(false);
     if clear {
         state.event_tracker.clear_console();
@@ -13216,6 +13219,9 @@ pub(crate) async fn handle_console(cmd: &Value, state: &mut DaemonState) -> Resu
 
 /// Reads captured page errors or clears them when requested.
 pub(crate) async fn handle_errors(cmd: &Value, state: &mut DaemonState) -> Result<Value, String> {
+    if let Some(mgr) = state.browser.as_ref() {
+        mgr.client.start_console_capture().await;
+    }
     let clear = cmd.get("clear").and_then(|v| v.as_bool()).unwrap_or(false);
     if clear {
         state.event_tracker.clear_errors();

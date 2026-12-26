@@ -566,6 +566,9 @@ pub struct CdpClient {
     /// input dispatch, and device-metrics updates while screenshot-mode
     /// recording is active. `None` when no screenshot-mode recording is running.
     screenshot_gate: ScreenshotGateSlot,
+    /// Sessions whose `Runtime.enable` is held back until the first `console`
+    /// or `errors` command. `None` when it is sent as usual.
+    withheld_runtime: std::sync::Mutex<Option<Vec<Option<String>>>>,
 }
 
 struct ScreenshotGateState {
@@ -1102,6 +1105,11 @@ impl CdpClient {
             detached_sessions,
             crashed_sessions,
             screenshot_gate,
+            withheld_runtime: std::sync::Mutex::new(
+                std::env::var("AGENT_BROWSER_CONSOLE_CAPTURE")
+                    .is_ok_and(|v| v == "0")
+                    .then(Vec::new),
+            ),
         })
     }
 
@@ -1284,12 +1292,39 @@ impl CdpClient {
         self.close_complete.store(true, Ordering::SeqCst);
     }
 
+    fn withheld_runtime(&self) -> std::sync::MutexGuard<'_, Option<Vec<Option<String>>>> {
+        self.withheld_runtime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Pages can detect `Runtime.enable`. With `AGENT_BROWSER_CONSOLE_CAPTURE=0`
+    /// it is held back until this call, which sends it to every open session.
+    pub async fn start_console_capture(&self) {
+        let sessions = self.withheld_runtime().take().unwrap_or_default();
+        for session_id in sessions {
+            let _ = self
+                .send_command_no_params("Runtime.enable", session_id.as_deref())
+                .await;
+        }
+    }
+
+    pub fn withholds_runtime(&self) -> bool {
+        self.withheld_runtime().is_some()
+    }
+
     pub async fn send_command(
         &self,
         method: &str,
         params: Option<Value>,
         session_id: Option<&str>,
     ) -> Result<Value, String> {
+        if method == "Runtime.enable" {
+            if let Some(sessions) = self.withheld_runtime().as_mut() {
+                sessions.push(session_id.map(str::to_string));
+                return Ok(serde_json::json!({}));
+            }
+        }
         let route = CommandRoute {
             session_id: session_id.filter(|s| !s.is_empty()).map(|s| s.to_string()),
             needs_renderer: needs_renderer(method),
@@ -2212,6 +2247,49 @@ mod tests {
 
         client.close().await;
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn runtime_enable_is_held_back_until_console_capture_starts() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let mut seen = Vec::new();
+            while let Some(Ok(Message::Text(text))) = ws.next().await {
+                let command: Value = serde_json::from_str(&text).unwrap();
+                seen.push(format!("{} {}", command["method"], command["sessionId"]));
+                let reply = json!({"id": command["id"], "result": {}}).to_string();
+                ws.send(Message::Text(reply)).await.unwrap();
+            }
+            seen
+        });
+
+        let client = CdpClient::connect(&url).await.unwrap();
+        *client.withheld_runtime() = Some(Vec::new());
+        for (method, session) in [("Runtime.enable", "A"), ("Page.enable", "A")] {
+            client
+                .send_command_no_params(method, Some(session))
+                .await
+                .unwrap();
+        }
+        assert!(client.withholds_runtime());
+        client.start_console_capture().await;
+        assert!(!client.withholds_runtime());
+        client
+            .send_command_no_params("Runtime.enable", Some("B"))
+            .await
+            .unwrap();
+        client.close().await;
+        assert_eq!(
+            server.await.unwrap(),
+            [
+                r#""Page.enable" "A""#,
+                r#""Runtime.enable" "A""#,
+                r#""Runtime.enable" "B""#,
+            ]
+        );
     }
 
     fn attached_event(session_id: &str, parent: &str, target_id: &str) -> Message {

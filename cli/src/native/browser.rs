@@ -2374,6 +2374,23 @@ impl BrowserManager {
         session_id: &str,
         frame_id: &str,
     ) -> Result<i64, String> {
+        let context = self
+            .lookup_frame_execution_context(session_id, frame_id)
+            .await;
+        if self.client.withholds_runtime() {
+            let _ = self
+                .client
+                .send_command_no_params("Runtime.disable", Some(session_id))
+                .await;
+        }
+        context
+    }
+
+    async fn lookup_frame_execution_context(
+        &self,
+        session_id: &str,
+        frame_id: &str,
+    ) -> Result<i64, String> {
         let mut rx = self
             .client
             .subscribe_methods(&["Runtime.executionContextCreated"]);
@@ -2381,8 +2398,9 @@ impl BrowserManager {
             .client
             .send_command_no_params("Runtime.disable", Some(session_id))
             .await;
+        // The raw variant is never held back by `AGENT_BROWSER_CONSOLE_CAPTURE=0`.
         self.client
-            .send_command_no_params("Runtime.enable", Some(session_id))
+            .send_command_typed_raw::<_, Value>("Runtime.enable", &json!({}), Some(session_id))
             .await?;
 
         // CDP flushes existing contexts before Runtime.enable resolves; drain
